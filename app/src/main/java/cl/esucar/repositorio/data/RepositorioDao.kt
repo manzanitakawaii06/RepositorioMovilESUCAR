@@ -16,6 +16,9 @@ interface RepositorioDao {
     @Query("SELECT * FROM asignaturas")
     fun obtenerAsignaturas(): Flow<List<Asignatura>>
 
+    @Query("DELETE FROM asignaturas")
+    suspend fun borrarAsignaturas()
+
     // --- MATERIALES ---
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertarMateriales(materiales: List<MaterialEstudio>)
@@ -26,6 +29,9 @@ interface RepositorioDao {
     @Query("SELECT * FROM materiales WHERE codigoAsignatura = :codigo")
     fun obtenerMaterialesPorAsignatura(codigo: String): Flow<List<MaterialEstudio>>
 
+    @Query("DELETE FROM materiales")
+    suspend fun borrarMateriales()
+
     // --- CONSULTAS ---
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertarConsultas(consultas: List<ConsultaDocente>)
@@ -33,7 +39,7 @@ interface RepositorioDao {
     @Query("SELECT * FROM consultas")
     fun obtenerConsultas(): Flow<List<ConsultaDocente>>
 
-    // --- USUARIOS (LOGIN) ---
+    // --- USUARIOS (ya no se usan: el login es contra el backend) ---
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun registrarUsuario(usuario: Usuario)
 

@@ -41,34 +41,44 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cl.esucar.repositorio.data.Asignatura
 import cl.esucar.repositorio.data.ConsultaDocente
-import cl.esucar.repositorio.data.DemoData
 import cl.esucar.repositorio.data.MaterialEstudio
 import cl.esucar.repositorio.ui.*
+
 @Composable
 fun InicioScreen(
     isTeacher: Boolean,
+    nombre: String,
+    subjects: List<Asignatura>,
     materials: List<MaterialEstudio>,
     consultas: List<ConsultaDocente>,
     readIds: Set<String>,
     downloadedIds: Set<String>,
     lastSync: String,
     online: Boolean,
+    sincronizando: Boolean,
     onOpenMaterial: (MaterialEstudio) -> Unit,
     onDownloadMaterial: (MaterialEstudio) -> Unit,
     onSync: () -> Unit,
     onGoMaterials: (String) -> Unit,
     onGoConsultas: () -> Unit
 ) {
-    val progress = if (materials.isEmpty()) 0f else readIds.count { id -> materials.any { it.id == id } }.toFloat() / materials.size
+    val reviewed = readIds.count { id -> materials.any { it.id == id } }
+    val progress = if (materials.isEmpty()) 0f else reviewed.toFloat() / materials.size
     val nextMaterial = materials.firstOrNull { !readIds.contains(it.id) }
+    val primerNombre = nombre.trim().substringBefore(" ").ifBlank { "" }
+
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(if (isTeacher) "GESTIÓN ACADÉMICA" else "ESUCAR REPOSITORIO MÓVIL INSTITUCIONAL", color = Forest, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
-            Text(if (isTeacher) "Panel de asignatura" else "Bienvenido de vuelta,\n¡Hola, María!", fontSize = 25.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold, color = Ink)
+            Text(
+                if (isTeacher) "Panel de asignatura" else "Bienvenido de vuelta,\n¡Hola, $primerNombre!",
+                fontSize = 25.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold, color = Ink
+            )
             Text(
                 if (isTeacher) "Publica recursos por unidad y responde las consultas de tus estudiantes."
                 else "Aquí tienes tu avance y las asignaturas que tienes activas.",
@@ -110,7 +120,7 @@ fun InicioScreen(
                 )
                 Text(
                     if (isTeacher) "${materials.size} recursos publicados · ${consultas.count { !it.respondida }} consultas pendientes"
-                    else "${readIds.count { id -> materials.any { it.id == id } }} de ${materials.size} materiales revisados",
+                    else "$reviewed de ${materials.size} materiales revisados",
                     color = Color.White.copy(alpha = 0.9f), fontSize = 13.sp
                 )
                 if (isTeacher) {
@@ -120,10 +130,16 @@ fun InicioScreen(
                         Text("Revisar mensajes")
                     }
                 } else {
-                    Button(onClick = onSync, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
-                        Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Sincronizar materiales")
+                    Button(onClick = onSync, enabled = !sincronizando, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                        if (sincronizando) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialThemeOnPrimary)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Sincronizando...")
+                        } else {
+                            Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Sincronizar materiales")
+                        }
                     }
                     Text("Última sincronización: $lastSync", color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp)
                 }
@@ -131,24 +147,9 @@ fun InicioScreen(
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            StatCard(
-                modifier = Modifier.weight(1f),
-                value = materials.size.toString(),
-                label = "Materiales",
-                icon = Icons.Default.LibraryBooks
-            )
-            StatCard(
-                modifier = Modifier.weight(1f),
-                value = downloadedIds.size.toString(),
-                label = "Guardados offline",
-                icon = Icons.Default.Download
-            )
-            StatCard(
-                modifier = Modifier.weight(1f),
-                value = consultas.count { !it.respondida }.toString(),
-                label = "Por responder",
-                icon = Icons.Default.ChatBubbleOutline
-            )
+            StatCard(Modifier.weight(1f), materials.size.toString(), "Materiales", Icons.Default.LibraryBooks)
+            StatCard(Modifier.weight(1f), downloadedIds.size.toString(), "Guardados offline", Icons.Default.Download)
+            StatCard(Modifier.weight(1f), consultas.count { !it.respondida }.toString(), "Por responder", Icons.Default.ChatBubbleOutline)
         }
 
         if (!isTeacher) {
@@ -156,7 +157,7 @@ fun InicioScreen(
             if (nextMaterial != null) {
                 MaterialCard(
                     material = nextMaterial,
-                    unitTitle = DemoData.asignaturas.flatMap { it.unidades }.firstOrNull { it.id == nextMaterial.idUnidad }?.titulo ?: "Unidad temática",
+                    unitTitle = subjects.flatMap { it.unidades }.firstOrNull { it.id == nextMaterial.idUnidad }?.titulo ?: "Unidad temática",
                     isRead = false,
                     isDownloaded = downloadedIds.contains(nextMaterial.id),
                     online = online,
@@ -164,13 +165,18 @@ fun InicioScreen(
                     onOpen = { onOpenMaterial(nextMaterial) },
                     onDownload = { onDownloadMaterial(nextMaterial) }
                 )
+            } else if (materials.isEmpty()) {
+                Text("Todavía no hay materiales publicados.", color = Muted, fontSize = 13.sp)
             } else {
-                Text("¡Has revisado todos los materiales de demostración!", color = Forest, fontWeight = FontWeight.SemiBold)
+                Text("¡Has revisado todos los materiales!", color = Forest, fontWeight = FontWeight.SemiBold)
             }
         }
 
         SectionHeader(if (isTeacher) "Accesos rápidos" else "Mis asignaturas", if (isTeacher) "Herramientas para la docencia" else "Explora los contenidos organizados por unidad")
-        DemoData.asignaturas.forEach { subject ->
+        if (subjects.isEmpty()) {
+            Text("No hay asignaturas cargadas. Presiona sincronizar con conexión al servidor.", color = Muted, fontSize = 13.sp)
+        }
+        subjects.forEach { subject ->
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp),
@@ -198,6 +204,8 @@ fun InicioScreen(
         Spacer(Modifier.height(8.dp))
     }
 }
+
+private val MaterialThemeOnPrimary = Color.White
 
 @Composable
 private fun StatCard(modifier: Modifier = Modifier, value: String, label: String, icon: ImageVector) {

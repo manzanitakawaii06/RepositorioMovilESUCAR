@@ -56,6 +56,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -66,7 +67,6 @@ import cl.esucar.repositorio.data.LocalStore
 import cl.esucar.repositorio.data.MaterialEstudio
 import cl.esucar.repositorio.network.ApiClient
 import kotlinx.coroutines.launch
-import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -103,19 +103,13 @@ fun RepositorioApp(
     var showConsultaDialog by remember { mutableStateOf(false) }
     var queryContextMaterial by remember { mutableStateOf<MaterialEstudio?>(null) }
     var lastSync by remember { mutableStateOf(store.lastSync()) }
+    var sincronizando by remember { mutableStateOf(false) }
     val snackbarHostState = remember { androidx.compose.material3.SnackbarHostState() }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
         onResult = { }
     )
-    LaunchedEffect(materials, downloadedIds) {
-        val seededMaterial = materials.firstOrNull { it.id == "ADM-M1" }
-        val savedFile = File(context.filesDir, "materiales/ADM-M1.txt")
-        if (seededMaterial != null && downloadedIds.contains("ADM-M1") && !savedFile.exists()) {
-            saveMaterialToDevice(context, seededMaterial)
-        }
-    }
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -162,6 +156,26 @@ fun RepositorioApp(
             scope.launch { snackbarHostState.showSnackbar("Conéctate a internet para $actionName.") }
             false
         }
+    }
+
+    fun sincronizarAhora(mostrarExito: Boolean) {
+        scope.launch {
+            sincronizando = true
+            val error = viewModel.sincronizar()
+            sincronizando = false
+            if (error == null) {
+                lastSync = currentDateTime()
+                store.saveLastSync(lastSync)
+                if (mostrarExito) snackbarHostState.showSnackbar("Sincronización completada.")
+            } else {
+                snackbarHostState.showSnackbar(error)
+            }
+        }
+    }
+
+    // Al entrar a la app se traen los datos del servidor (si hay conexión)
+    LaunchedEffect(Unit) {
+        if (isInternetAvailable(context) && !store.isForceOffline()) sincronizarAhora(false)
     }
 
     Scaffold(
@@ -241,12 +255,15 @@ fun RepositorioApp(
             when (selectedTab) {
                 0 -> InicioScreen(
                     isTeacher = isTeacher,
+                    nombre = sesion.nombreCompleto(),
+                    subjects = asignaturasDb,
                     materials = materials,
                     consultas = consultas,
                     readIds = readIds,
                     downloadedIds = downloadedIds,
                     lastSync = lastSync,
                     online = online,
+                    sincronizando = sincronizando,
                     onOpenMaterial = { material ->
                         if (online || downloadedIds.contains(material.id)) selectedMaterial = material
                         else scope.launch { snackbarHostState.showSnackbar("Este recurso no está guardado para uso sin conexión.") }
@@ -258,11 +275,7 @@ fun RepositorioApp(
                         }
                     },
                     onSync = {
-                        if (requireInternet("sincronizar materiales")) {
-                            lastSync = currentDateTime()
-                            store.saveLastSync(lastSync)
-                            scope.launch { snackbarHostState.showSnackbar("Sincronización completada.") }
-                        }
+                        if (requireInternet("sincronizar materiales")) sincronizarAhora(true)
                     },
                     onGoMaterials = { codigo ->
                         selectedSubjectCode = codigo
@@ -272,7 +285,12 @@ fun RepositorioApp(
                     },
                     onGoConsultas = { selectedTab = 2 }
                 )
-                1 -> AsignaturasScreen(
+                1 -> if (asignaturasDb.isEmpty()) {
+                    SinDatos(
+                        if (sincronizando) "Cargando asignaturas..."
+                        else "No hay asignaturas cargadas. Conéctate y sincroniza desde Inicio."
+                    )
+                } else AsignaturasScreen(
                     isTeacher = isTeacher,
                     subjects = asignaturasDb,
                     materials = materials,
@@ -378,7 +396,7 @@ fun RepositorioApp(
         )
     }
 
-    if (showMaterialDialog) {
+    if (showMaterialDialog && asignaturasDb.isNotEmpty()) {
         NuevoMaterialDialog(
             subjects = asignaturasDb,
             initialSubjectCode = selectedSubjectCode,
@@ -396,7 +414,7 @@ fun RepositorioApp(
         )
     }
 
-    if (showConsultaDialog) {
+    if (showConsultaDialog && asignaturasDb.isNotEmpty()) {
         NuevaConsultaDialog(
             subjects = asignaturasDb,
             materials = materials,
@@ -427,5 +445,12 @@ fun RepositorioApp(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun SinDatos(texto: String) {
+    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+        Text(texto, color = Muted, fontSize = 14.sp, textAlign = TextAlign.Center)
     }
 }

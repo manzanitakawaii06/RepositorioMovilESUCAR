@@ -6,8 +6,9 @@ import androidx.lifecycle.viewModelScope
 import cl.esucar.repositorio.data.AppDatabase
 import cl.esucar.repositorio.data.Asignatura
 import cl.esucar.repositorio.data.ConsultaDocente
-import cl.esucar.repositorio.data.DemoData
 import cl.esucar.repositorio.data.MaterialEstudio
+import cl.esucar.repositorio.data.TipoMaterial
+import cl.esucar.repositorio.data.UnidadTematica
 import cl.esucar.repositorio.network.ApiClient
 import cl.esucar.repositorio.network.AuthResponseApi
 import cl.esucar.repositorio.network.LoginRequestApi
@@ -16,11 +17,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import retrofit2.Response
 import java.io.IOException
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 
 class RepositorioViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -29,29 +31,15 @@ class RepositorioViewModel(application: Application) : AndroidViewModel(applicat
     private val api = ApiClient.api(application)
 
     val asignaturas: StateFlow<List<Asignatura>> = dao.obtenerAsignaturas()
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val materiales: StateFlow<List<MaterialEstudio>> = dao.obtenerMateriales()
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val consultas: StateFlow<List<ConsultaDocente>> = dao.obtenerConsultas()
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // --- ESTADOS DE SESIÓN ---
-
-    // Si ya había una sesión guardada en el teléfono, se recupera al abrir la app
+    // --- SESIÓN ---
     private val _usuarioActual = MutableStateFlow(usuarioGuardado())
     val usuarioActual: StateFlow<AuthResponseApi?> = _usuarioActual.asStateFlow()
 
@@ -60,16 +48,6 @@ class RepositorioViewModel(application: Application) : AndroidViewModel(applicat
 
     private val _cargando = MutableStateFlow(false)
     val cargando: StateFlow<Boolean> = _cargando.asStateFlow()
-
-    init {
-        viewModelScope.launch {
-            if (dao.obtenerAsignaturas().first().isEmpty()) {
-                dao.insertarAsignaturas(DemoData.asignaturas)
-                dao.insertarMateriales(DemoData.materiales)
-                dao.insertarConsultas(DemoData.consultasIniciales)
-            }
-        }
-    }
 
     private fun usuarioGuardado(): AuthResponseApi? {
         if (!sesion.haySesion()) return null
@@ -90,7 +68,81 @@ class RepositorioViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch { dao.insertarConsultas(listOf(consulta)) }
     }
 
-    // --- LOGIN Y REGISTRO CONTRA EL BACKEND ---
+    // --- SINCRONIZACIÓN CON EL BACKEND ---
+
+    /** Devuelve null si todo salió bien, o el texto del error para mostrarlo. */
+    suspend fun sincronizar(): String? {
+        try {
+            val rAsignaturas = api.asignaturas()
+            if (rAsignaturas.code() == 401) {
+                cerrarSesion()
+                return "Tu sesión expiró. Inicia sesión nuevamente."
+            }
+            if (!rAsignaturas.isSuccessful) return ApiClient.mensajeDeError(rAsignaturas)
+
+            val rMateriales = api.materiales()
+            if (rMateriales.code() == 401) {
+                cerrarSesion()
+                return "Tu sesión expiró. Inicia sesión nuevamente."
+            }
+            if (!rMateriales.isSuccessful) return ApiClient.mensajeDeError(rMateriales)
+
+            val asignaturasApi = rAsignaturas.body().orEmpty()
+            val materialesApi = rMateriales.body().orEmpty()
+
+            val asignaturasRoom = asignaturasApi.map { a ->
+                Asignatura(
+                    codigo = a.codigo,
+                    nombre = a.nombre,
+                    unidades = a.unidades.map { UnidadTematica(it.id, it.titulo, it.descripcion ?: "") },
+                    docente = a.docente
+                )
+            }
+
+            // El material solo trae el id de la unidad; de ahí se deduce la asignatura
+            val unidadACodigo = asignaturasApi
+                .flatMap { a -> a.unidades.map { it.id to a.codigo } }
+                .toMap()
+
+            val materialesRoom = materialesApi.map { m ->
+                MaterialEstudio(
+                    id = m.id.toString(),
+                    titulo = m.titulo,
+                    tipo = TipoMaterial.desdeNombre(m.tipo),
+                    codigoAsignatura = unidadACodigo[m.idUnidad] ?: "",
+                    idUnidad = m.idUnidad,
+                    resumen = m.resumen ?: "",
+                    contenido = if (m.tieneArchivo)
+                        "Este material tiene un archivo PDF adjunto. La descarga para verlo sin conexión se habilita en la siguiente etapa."
+                    else
+                        "Este material no tiene archivo adjunto.",
+                    fechaPublicacion = formatearFecha(m.fechaPublicacion),
+                    creadoPor = "Docente"
+                )
+            }
+
+            dao.borrarAsignaturas()
+            dao.insertarAsignaturas(asignaturasRoom)
+            dao.borrarMateriales()
+            dao.insertarMateriales(materialesRoom)
+            return null
+        } catch (e: IOException) {
+            return "No se pudo conectar con el servidor. Se muestran los datos guardados."
+        } catch (e: Exception) {
+            return "Ocurrió un error al sincronizar. Intenta nuevamente."
+        }
+    }
+
+    private fun formatearFecha(iso: String?): String {
+        if (iso == null) return ""
+        return try {
+            LocalDateTime.parse(iso).format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"))
+        } catch (e: Exception) {
+            iso
+        }
+    }
+
+    // --- LOGIN Y REGISTRO ---
 
     fun limpiarError() {
         _mensajeError.value = null
