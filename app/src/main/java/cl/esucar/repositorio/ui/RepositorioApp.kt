@@ -62,7 +62,6 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import cl.esucar.repositorio.RepositorioViewModel
-import cl.esucar.repositorio.data.ConsultaDocente
 import cl.esucar.repositorio.data.LocalStore
 import cl.esucar.repositorio.data.MaterialEstudio
 import cl.esucar.repositorio.network.ApiClient
@@ -81,6 +80,7 @@ fun RepositorioApp(
 
     val asignaturasDb by viewModel.asignaturas.collectAsState()
     val materialesDb by viewModel.materiales.collectAsState()
+    val consultas by viewModel.consultas.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
 
@@ -91,8 +91,8 @@ fun RepositorioApp(
     var readIds by remember { mutableStateOf(store.readIds()) }
     var downloadedIds by remember { mutableStateOf(store.downloadedIds()) }
 
-    var materials by remember(materialesDb) { mutableStateOf(materialesDb + store.loadCustomMaterials()) }
-    var consultas by remember { mutableStateOf(store.loadQueries()) }
+    // Materiales y consultas vienen del servidor (cacheados en Room)
+    val materials = materialesDb
 
     var selectedSubjectCode by remember(asignaturasDb) { mutableStateOf(asignaturasDb.firstOrNull()?.codigo ?: "") }
 
@@ -104,6 +104,11 @@ fun RepositorioApp(
     var queryContextMaterial by remember { mutableStateOf<MaterialEstudio?>(null) }
     var lastSync by remember { mutableStateOf(store.lastSync()) }
     var sincronizando by remember { mutableStateOf(false) }
+    var publicando by remember { mutableStateOf(false) }
+    var errorPublicar by remember { mutableStateOf<String?>(null) }
+    var enviandoConsulta by remember { mutableStateOf(false) }
+    var errorConsulta by remember { mutableStateOf<String?>(null) }
+    var respondiendo by remember { mutableStateOf(false) }
     val snackbarHostState = remember { androidx.compose.material3.SnackbarHostState() }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -116,6 +121,11 @@ fun RepositorioApp(
         ) {
             permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+    }
+
+    // Notificaciones: respuesta nueva (estudiante) o consulta nueva (docente)
+    LaunchedEffect(Unit) {
+        viewModel.avisos.collect { (titulo, mensaje) -> postNotification(context, titulo, mensaje) }
     }
 
     val connectivityManager = remember {
@@ -173,9 +183,13 @@ fun RepositorioApp(
         }
     }
 
-    // Al entrar a la app se traen los datos del servidor (si hay conexión)
     LaunchedEffect(Unit) {
         if (isInternetAvailable(context) && !store.isForceOffline()) sincronizarAhora(false)
+    }
+
+    // Al abrir la pestaña Mensajes se traen las novedades del servidor
+    LaunchedEffect(selectedTab) {
+        if (selectedTab == 2 && isInternetAvailable(context) && !store.isForceOffline()) sincronizarAhora(false)
     }
 
     Scaffold(
@@ -324,11 +338,15 @@ fun RepositorioApp(
                     },
                     onAsk = { material ->
                         queryContextMaterial = material
+                        errorConsulta = null
                         selectedSubjectCode = material.codigoAsignatura
                         showConsultaDialog = true
                         selectedTab = 2
                     },
-                    onPublish = { showMaterialDialog = true }
+                    onPublish = {
+                        errorPublicar = null
+                        showMaterialDialog = true
+                    }
                 )
                 2 -> ConsultasScreen(
                     isTeacher = isTeacher,
@@ -336,14 +354,20 @@ fun RepositorioApp(
                     materials = materials,
                     consultas = consultas,
                     online = online,
-                    onNewConsulta = { queryContextMaterial = null; showConsultaDialog = true },
+                    ocupado = respondiendo,
+                    onNewConsulta = {
+                        queryContextMaterial = null
+                        errorConsulta = null
+                        showConsultaDialog = true
+                    },
                     onReply = { consulta, respuesta ->
                         if (requireInternet("responder la consulta")) {
-                            val updated = consulta.copy(respondida = true, respuesta = respuesta.trim(), fechaRespuesta = currentDateTime())
-                            consultas = consultas.map { if (it.id == consulta.id) updated else it }
-                            store.saveQueries(consultas)
-                            postNotification(context, "Respuesta docente recibida", "Se respondió: ${consulta.asunto}")
-                            scope.launch { snackbarHostState.showSnackbar("Respuesta registrada.") }
+                            scope.launch {
+                                respondiendo = true
+                                val error = viewModel.responderMensaje(consulta.id, respuesta)
+                                respondiendo = false
+                                snackbarHostState.showSnackbar(error ?: "Respuesta enviada al estudiante.")
+                            }
                         }
                     }
                 )
@@ -388,6 +412,7 @@ fun RepositorioApp(
             },
             onAsk = {
                 queryContextMaterial = selectedMaterial
+                errorConsulta = null
                 selectedSubjectCode = selectedMaterial!!.codigoAsignatura
                 showConsultaDialog = true
                 selectedMaterial = null
@@ -401,14 +426,26 @@ fun RepositorioApp(
             subjects = asignaturasDb,
             initialSubjectCode = selectedSubjectCode,
             initialUnitId = selectedUnitId,
-            onDismiss = { showMaterialDialog = false },
-            onPublish = { nuevo ->
+            publicando = publicando,
+            errorExterno = errorPublicar,
+            onDismiss = { showMaterialDialog = false; errorPublicar = null },
+            onPublish = { titulo, tipo, idUnidad, resumen, archivo ->
                 if (requireInternet("publicar material")) {
-                    materials = materials + nuevo
-                    store.saveCustomMaterials(materials.filter { it.id.startsWith("DOC-") })
-                    showMaterialDialog = false
-                    postNotification(context, "Nuevo material publicado", nuevo.titulo)
-                    scope.launch { snackbarHostState.showSnackbar("Para una futura actualización") }
+                    scope.launch {
+                        publicando = true
+                        errorPublicar = null
+                        val error = viewModel.publicarMaterial(titulo, tipo, idUnidad, resumen, archivo)
+                        publicando = false
+                        if (error == null) {
+                            showMaterialDialog = false
+                            lastSync = currentDateTime()
+                            store.saveLastSync(lastSync)
+                            postNotification(context, "Nuevo material publicado", titulo)
+                            snackbarHostState.showSnackbar("Material publicado correctamente.")
+                        } else {
+                            errorPublicar = error
+                        }
+                    }
                 }
             }
         )
@@ -422,26 +459,24 @@ fun RepositorioApp(
             initialUnitId = queryContextMaterial?.idUnidad,
             initialMaterialId = queryContextMaterial?.id,
             fixedContext = queryContextMaterial,
-            onDismiss = { showConsultaDialog = false; queryContextMaterial = null },
-            onSubmit = { codigo, unidadId, materialId, asunto, contenido ->
+            enviando = enviandoConsulta,
+            errorExterno = errorConsulta,
+            onDismiss = { showConsultaDialog = false; queryContextMaterial = null; errorConsulta = null },
+            onSubmit = { _, unidadId, materialId, asunto, contenido ->
                 if (requireInternet("enviar la consulta")) {
-                    val nueva = ConsultaDocente(
-                        id = "CONS-${System.currentTimeMillis()}",
-                        emisor = if (isTeacher) "Docente" else "Estudiante",
-                        receptor = asignaturasDb.firstOrNull { it.codigo == codigo }?.docente ?: "Docente",
-                        codigoAsignatura = codigo,
-                        idUnidad = unidadId,
-                        idMaterial = materialId,
-                        asunto = asunto.trim(),
-                        contenido = contenido.trim(),
-                        fechaHora = currentDateTime(),
-                        respondida = false
-                    )
-                    consultas = listOf(nueva) + consultas
-                    store.saveQueries(consultas)
-                    showConsultaDialog = false
-                    queryContextMaterial = null
-                    scope.launch { snackbarHostState.showSnackbar("Para una futura actualización") }
+                    scope.launch {
+                        enviandoConsulta = true
+                        errorConsulta = null
+                        val error = viewModel.enviarMensaje(unidadId, materialId, asunto, contenido)
+                        enviandoConsulta = false
+                        if (error == null) {
+                            showConsultaDialog = false
+                            queryContextMaterial = null
+                            snackbarHostState.showSnackbar("Consulta enviada al docente.")
+                        } else {
+                            errorConsulta = error
+                        }
+                    }
                 }
             }
         )

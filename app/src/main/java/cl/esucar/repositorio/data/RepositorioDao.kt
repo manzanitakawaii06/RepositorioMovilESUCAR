@@ -39,6 +39,9 @@ interface RepositorioDao {
     @Query("SELECT * FROM consultas")
     fun obtenerConsultas(): Flow<List<ConsultaDocente>>
 
+    @Query("DELETE FROM consultas")
+    suspend fun borrarConsultas()
+
     // --- USUARIOS (ya no se usan: el login es contra el backend) ---
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun registrarUsuario(usuario: Usuario)

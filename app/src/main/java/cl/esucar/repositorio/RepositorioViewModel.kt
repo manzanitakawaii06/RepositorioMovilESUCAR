@@ -1,6 +1,8 @@
 package cl.esucar.repositorio
 
 import android.app.Application
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import cl.esucar.repositorio.data.AppDatabase
@@ -12,13 +14,24 @@ import cl.esucar.repositorio.data.UnidadTematica
 import cl.esucar.repositorio.network.ApiClient
 import cl.esucar.repositorio.network.AuthResponseApi
 import cl.esucar.repositorio.network.LoginRequestApi
+import cl.esucar.repositorio.network.NuevoMensajeApi
 import cl.esucar.repositorio.network.RegistroRequestApi
+import cl.esucar.repositorio.network.RespuestaApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import retrofit2.Response
 import java.io.IOException
 import java.time.LocalDateTime
@@ -30,6 +43,9 @@ class RepositorioViewModel(application: Application) : AndroidViewModel(applicat
     private val sesion = ApiClient.sesion(application)
     private val api = ApiClient.api(application)
 
+    private val tamanoMaximoBytes = 20L * 1024 * 1024
+    private val mensajeSesionExpirada = "Tu sesión expiró. Inicia sesión nuevamente."
+
     val asignaturas: StateFlow<List<Asignatura>> = dao.obtenerAsignaturas()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -38,6 +54,10 @@ class RepositorioViewModel(application: Application) : AndroidViewModel(applicat
 
     val consultas: StateFlow<List<ConsultaDocente>> = dao.obtenerConsultas()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Avisos para notificaciones (título, mensaje)
+    private val _avisos = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 4)
+    val avisos: SharedFlow<Pair<String, String>> = _avisos.asSharedFlow()
 
     // --- SESIÓN ---
     private val _usuarioActual = MutableStateFlow(usuarioGuardado())
@@ -68,6 +88,108 @@ class RepositorioViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch { dao.insertarConsultas(listOf(consulta)) }
     }
 
+    // --- MENSAJES ---
+
+    /** El estudiante envía una consulta. Devuelve null si salió bien, o el texto del error. */
+    suspend fun enviarMensaje(idUnidad: String, idMaterial: String?, asunto: String, contenido: String): String? {
+        try {
+            val respuesta = api.enviarMensaje(
+                NuevoMensajeApi(idUnidad, idMaterial?.toIntOrNull(), asunto.trim(), contenido.trim())
+            )
+            if (respuesta.code() == 401) {
+                cerrarSesion()
+                return mensajeSesionExpirada
+            }
+            if (!respuesta.isSuccessful) return ApiClient.mensajeDeError(respuesta)
+            sincronizar()
+            return null
+        } catch (e: IOException) {
+            return "No se pudo conectar con el servidor. Intenta nuevamente."
+        } catch (e: Exception) {
+            return "Ocurrió un error al enviar la consulta."
+        }
+    }
+
+    /** El docente responde una consulta. Devuelve null si salió bien, o el texto del error. */
+    suspend fun responderMensaje(idMensaje: String, texto: String): String? {
+        try {
+            val id = idMensaje.toIntOrNull() ?: return "La consulta no es válida."
+            val respuesta = api.responder(id, RespuestaApi(texto.trim()))
+            if (respuesta.code() == 401) {
+                cerrarSesion()
+                return mensajeSesionExpirada
+            }
+            if (!respuesta.isSuccessful) return ApiClient.mensajeDeError(respuesta)
+            sincronizar()
+            return null
+        } catch (e: IOException) {
+            return "No se pudo conectar con el servidor. Intenta nuevamente."
+        } catch (e: Exception) {
+            return "Ocurrió un error al enviar la respuesta."
+        }
+    }
+
+    // --- PUBLICAR MATERIAL (DOCENTE) ---
+
+    /** Devuelve null si todo salió bien, o el texto del error para mostrarlo. */
+    suspend fun publicarMaterial(
+        titulo: String,
+        tipo: String,
+        idUnidad: String,
+        resumen: String,
+        archivo: Uri?
+    ): String? {
+        try {
+            var parteArchivo: MultipartBody.Part? = null
+
+            if (archivo != null) {
+                val resolver = getApplication<Application>().contentResolver
+                var nombre = "material.pdf"
+                var tamano = -1L
+                resolver.query(archivo, null, null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val iNombre = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val iTamano = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        if (iNombre >= 0) nombre = cursor.getString(iNombre) ?: nombre
+                        if (iTamano >= 0 && !cursor.isNull(iTamano)) tamano = cursor.getLong(iTamano)
+                    }
+                }
+                if (tamano > tamanoMaximoBytes) return "El archivo supera el máximo de 20 MB."
+
+                val bytes = withContext(Dispatchers.IO) {
+                    resolver.openInputStream(archivo)?.use { it.readBytes() }
+                } ?: return "No se pudo leer el archivo seleccionado."
+                if (bytes.size > tamanoMaximoBytes) return "El archivo supera el máximo de 20 MB."
+
+                parteArchivo = MultipartBody.Part.createFormData(
+                    "archivo", nombre, bytes.toRequestBody("application/pdf".toMediaType())
+                )
+            }
+
+            val texto = "text/plain".toMediaType()
+            val respuesta = api.crearMaterial(
+                titulo = titulo.toRequestBody(texto),
+                tipo = tipo.toRequestBody(texto),
+                idUnidad = idUnidad.toRequestBody(texto),
+                resumen = if (resumen.isBlank()) null else resumen.toRequestBody(texto),
+                archivo = parteArchivo
+            )
+
+            if (respuesta.code() == 401) {
+                cerrarSesion()
+                return mensajeSesionExpirada
+            }
+            if (!respuesta.isSuccessful) return ApiClient.mensajeDeError(respuesta)
+
+            sincronizar()
+            return null
+        } catch (e: IOException) {
+            return "No se pudo conectar con el servidor. Intenta nuevamente."
+        } catch (e: Exception) {
+            return "Ocurrió un error al subir el material."
+        }
+    }
+
     // --- SINCRONIZACIÓN CON EL BACKEND ---
 
     /** Devuelve null si todo salió bien, o el texto del error para mostrarlo. */
@@ -76,19 +198,27 @@ class RepositorioViewModel(application: Application) : AndroidViewModel(applicat
             val rAsignaturas = api.asignaturas()
             if (rAsignaturas.code() == 401) {
                 cerrarSesion()
-                return "Tu sesión expiró. Inicia sesión nuevamente."
+                return mensajeSesionExpirada
             }
             if (!rAsignaturas.isSuccessful) return ApiClient.mensajeDeError(rAsignaturas)
 
             val rMateriales = api.materiales()
             if (rMateriales.code() == 401) {
                 cerrarSesion()
-                return "Tu sesión expiró. Inicia sesión nuevamente."
+                return mensajeSesionExpirada
             }
             if (!rMateriales.isSuccessful) return ApiClient.mensajeDeError(rMateriales)
 
+            val rMensajes = api.mensajes()
+            if (rMensajes.code() == 401) {
+                cerrarSesion()
+                return mensajeSesionExpirada
+            }
+            if (!rMensajes.isSuccessful) return ApiClient.mensajeDeError(rMensajes)
+
             val asignaturasApi = rAsignaturas.body().orEmpty()
             val materialesApi = rMateriales.body().orEmpty()
+            val mensajesApi = rMensajes.body().orEmpty()
 
             val asignaturasRoom = asignaturasApi.map { a ->
                 Asignatura(
@@ -99,7 +229,6 @@ class RepositorioViewModel(application: Application) : AndroidViewModel(applicat
                 )
             }
 
-            // El material solo trae el id de la unidad; de ahí se deduce la asignatura
             val unidadACodigo = asignaturasApi
                 .flatMap { a -> a.unidades.map { it.id to a.codigo } }
                 .toMap()
@@ -121,10 +250,47 @@ class RepositorioViewModel(application: Application) : AndroidViewModel(applicat
                 )
             }
 
+            val consultasRoom = mensajesApi.map { m ->
+                ConsultaDocente(
+                    id = m.id.toString(),
+                    emisor = m.emisor,
+                    receptor = m.receptor,
+                    codigoAsignatura = unidadACodigo[m.idUnidad] ?: "",
+                    idUnidad = m.idUnidad,
+                    idMaterial = m.idMaterial?.toString(),
+                    asunto = m.asunto,
+                    contenido = m.contenido,
+                    fechaHora = formatearFecha(m.fechaHora),
+                    respondida = m.respondido,
+                    respuesta = m.respuesta,
+                    fechaRespuesta = m.fechaRespuesta?.let { formatearFecha(it) }
+                )
+            }
+
+            // Comparación con lo que había antes, para avisar de novedades
+            val previas = dao.obtenerConsultas().first()
+            if (previas.isNotEmpty()) {
+                if (sesion.esDocente()) {
+                    val idsPrevios = previas.map { it.id }.toSet()
+                    val nuevas = consultasRoom.filter { it.id !in idsPrevios }
+                    if (nuevas.isNotEmpty()) {
+                        _avisos.tryEmit("Nueva consulta de un estudiante" to nuevas.first().asunto)
+                    }
+                } else {
+                    val respondidasPrevias = previas.filter { it.respondida }.map { it.id }.toSet()
+                    val nuevas = consultasRoom.filter { it.respondida && it.id !in respondidasPrevias }
+                    if (nuevas.isNotEmpty()) {
+                        _avisos.tryEmit("Respuesta docente recibida" to "Se respondió: ${nuevas.first().asunto}")
+                    }
+                }
+            }
+
             dao.borrarAsignaturas()
             dao.insertarAsignaturas(asignaturasRoom)
             dao.borrarMateriales()
             dao.insertarMateriales(materialesRoom)
+            dao.borrarConsultas()
+            dao.insertarConsultas(consultasRoom)
             return null
         } catch (e: IOException) {
             return "No se pudo conectar con el servidor. Se muestran los datos guardados."

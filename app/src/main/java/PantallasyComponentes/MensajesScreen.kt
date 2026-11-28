@@ -1,7 +1,6 @@
 package PantallasyComponentes
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -41,6 +40,7 @@ import cl.esucar.repositorio.data.Asignatura
 import cl.esucar.repositorio.data.ConsultaDocente
 import cl.esucar.repositorio.data.MaterialEstudio
 import cl.esucar.repositorio.ui.*
+
 @Composable
 fun ConsultasScreen(
     isTeacher: Boolean,
@@ -48,11 +48,12 @@ fun ConsultasScreen(
     materials: List<MaterialEstudio>,
     consultas: List<ConsultaDocente>,
     online: Boolean,
+    ocupado: Boolean,
     onNewConsulta: () -> Unit,
     onReply: (ConsultaDocente, String) -> Unit
 ) {
     val drafts = remember { mutableStateMapOf<String, String>() }
-    val ordered = consultas.sortedByDescending { it.fechaHora }
+    val ordered = consultas.sortedByDescending { it.id.toIntOrNull() ?: 0 }
     val grouped = ordered.groupBy { it.codigoAsignatura to it.idUnidad }
     val pendingCount = consultas.count { !it.respondida }
 
@@ -89,7 +90,11 @@ fun ConsultasScreen(
                 Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Default.ChatBubbleOutline, contentDescription = null, tint = Muted, modifier = Modifier.size(28.dp))
                     Text("Todavía no hay consultas registradas", fontWeight = FontWeight.SemiBold, color = Ink)
-                    Text("Cuando envíes una duda, aparecerá en esta bandeja.", color = Muted, fontSize = 12.sp)
+                    Text(
+                        if (isTeacher) "Cuando un estudiante envíe una duda, aparecerá en esta bandeja."
+                        else "Cuando envíes una duda, aparecerá en esta bandeja.",
+                        color = Muted, fontSize = 12.sp
+                    )
                 }
             }
         }
@@ -144,25 +149,26 @@ fun ConsultasScreen(
                             } else if (isTeacher) {
                                 OutlinedTextField(
                                     value = drafts[consulta.id] ?: "",
-                                    onValueChange = { drafts[consulta.id] = it },
+                                    onValueChange = { if (it.length <= 2000) drafts[consulta.id] = it },
                                     modifier = Modifier.fillMaxWidth(),
                                     label = { Text("Escribe una respuesta") },
                                     minLines = 2,
-                                    shape = RoundedCornerShape(12.dp)
+                                    shape = RoundedCornerShape(12.dp),
+                                    enabled = !ocupado
                                 )
                                 Button(
                                     onClick = {
                                         val text = drafts[consulta.id].orEmpty().trim()
                                         if (text.isNotBlank()) onReply(consulta, text)
                                     },
-                                    enabled = online && !drafts[consulta.id].isNullOrBlank(),
+                                    enabled = online && !ocupado && !drafts[consulta.id].isNullOrBlank(),
                                     modifier = Modifier.align(Alignment.End),
                                     shape = RoundedCornerShape(10.dp),
                                     colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = BrandBlue)
                                 ) {
                                     Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Responder")
+                                    Text(if (ocupado) "Enviando..." else "Responder")
                                 }
                             } else {
                                 Text("Esta consulta está a la espera de una respuesta del docente.", color = PendingRed, fontSize = 11.sp)
