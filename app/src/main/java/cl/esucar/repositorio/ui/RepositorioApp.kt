@@ -81,6 +81,7 @@ fun RepositorioApp(
     val asignaturasDb by viewModel.asignaturas.collectAsState()
     val materialesDb by viewModel.materiales.collectAsState()
     val consultas by viewModel.consultas.collectAsState()
+    val readIds by viewModel.estudiados.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
 
@@ -88,10 +89,9 @@ fun RepositorioApp(
 
     var forceOffline by remember { mutableStateOf(store.isForceOffline()) }
     var networkAvailable by remember { mutableStateOf(isInternetAvailable(context)) }
-    var readIds by remember { mutableStateOf(store.readIds()) }
     var downloadedIds by remember { mutableStateOf(store.downloadedIds()) }
 
-    // Materiales y consultas vienen del servidor (cacheados en Room)
+    // Materiales, consultas y progreso vienen del servidor (cacheados en el teléfono)
     val materials = materialesDb
 
     var selectedSubjectCode by remember(asignaturasDb) { mutableStateOf(asignaturasDb.firstOrNull()?.codigo ?: "") }
@@ -147,11 +147,6 @@ fun RepositorioApp(
     val online = networkAvailable && !forceOffline
     val totalRead = materials.count { readIds.contains(it.id) }
 
-    fun updateRead(materialId: String) {
-        readIds = readIds + materialId
-        store.saveReadIds(readIds)
-    }
-
     fun updateDownload(material: MaterialEstudio) {
         saveMaterialToDevice(context, material)
         downloadedIds = downloadedIds + material.id
@@ -180,6 +175,23 @@ fun RepositorioApp(
             } else {
                 snackbarHostState.showSnackbar(error)
             }
+        }
+    }
+
+    // Marca el material como estudiado en el servidor (solo estudiantes)
+    fun marcarEstudiado(material: MaterialEstudio) {
+        if (isTeacher) {
+            scope.launch { snackbarHostState.showSnackbar("Solo los estudiantes registran su avance.") }
+            return
+        }
+        if (readIds.contains(material.id)) {
+            scope.launch { snackbarHostState.showSnackbar("Este material ya estaba marcado como estudiado.") }
+            return
+        }
+        if (!requireInternet("registrar tu avance")) return
+        scope.launch {
+            val error = viewModel.marcarEstudiado(material.id)
+            snackbarHostState.showSnackbar(error ?: "Material marcado como estudiado.")
         }
     }
 
@@ -332,10 +344,7 @@ fun RepositorioApp(
                             scope.launch { snackbarHostState.showSnackbar("Guardado en el dispositivo para estudiar sin conexión.") }
                         }
                     },
-                    onMarkRead = { material ->
-                        updateRead(material.id)
-                        scope.launch { snackbarHostState.showSnackbar("Material marcado como estudiado.") }
-                    },
+                    onMarkRead = { material -> marcarEstudiado(material) },
                     onAsk = { material ->
                         queryContextMaterial = material
                         errorConsulta = null
@@ -400,9 +409,9 @@ fun RepositorioApp(
             allowAsk = !isTeacher,
             onDismiss = { selectedMaterial = null },
             onMarkRead = {
-                updateRead(selectedMaterial!!.id)
-                scope.launch { snackbarHostState.showSnackbar("Material marcado como estudiado.") }
+                val material = selectedMaterial!!
                 selectedMaterial = null
+                marcarEstudiado(material)
             },
             onDownload = {
                 if (requireInternet("guardar el material")) {

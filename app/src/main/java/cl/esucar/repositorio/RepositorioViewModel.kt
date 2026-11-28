@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import cl.esucar.repositorio.data.AppDatabase
 import cl.esucar.repositorio.data.Asignatura
 import cl.esucar.repositorio.data.ConsultaDocente
+import cl.esucar.repositorio.data.LocalStore
 import cl.esucar.repositorio.data.MaterialEstudio
 import cl.esucar.repositorio.data.TipoMaterial
 import cl.esucar.repositorio.data.UnidadTematica
@@ -42,6 +43,7 @@ class RepositorioViewModel(application: Application) : AndroidViewModel(applicat
     private val dao = AppDatabase.getDatabase(application).repositorioDao()
     private val sesion = ApiClient.sesion(application)
     private val api = ApiClient.api(application)
+    private val localStore = LocalStore(application)
 
     private val tamanoMaximoBytes = 20L * 1024 * 1024
     private val mensajeSesionExpirada = "Tu sesión expiró. Inicia sesión nuevamente."
@@ -54,6 +56,10 @@ class RepositorioViewModel(application: Application) : AndroidViewModel(applicat
 
     val consultas: StateFlow<List<ConsultaDocente>> = dao.obtenerConsultas()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Materiales que el estudiante ya marcó como estudiados (ids de MySQL, como texto)
+    private val _estudiados = MutableStateFlow(localStore.readIds())
+    val estudiados: StateFlow<Set<String>> = _estudiados.asStateFlow()
 
     // Avisos para notificaciones (título, mensaje)
     private val _avisos = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 4)
@@ -86,6 +92,38 @@ class RepositorioViewModel(application: Application) : AndroidViewModel(applicat
 
     fun agregarConsulta(consulta: ConsultaDocente) {
         viewModelScope.launch { dao.insertarConsultas(listOf(consulta)) }
+    }
+
+    // --- PROGRESO ---
+
+    private fun aplicarProgreso(ids: List<Int>) {
+        val conjunto = ids.map { it.toString() }.toSet()
+        localStore.saveReadIds(conjunto)
+        _estudiados.value = conjunto
+    }
+
+    /** El estudiante marca un material como estudiado. Devuelve null si salió bien, o el texto del error. */
+    suspend fun marcarEstudiado(idMaterial: String): String? {
+        try {
+            val id = idMaterial.toIntOrNull() ?: return "El material no es válido."
+            val respuesta = api.marcarEstudiado(id)
+            if (respuesta.code() == 401) {
+                cerrarSesion()
+                return mensajeSesionExpirada
+            }
+            if (!respuesta.isSuccessful) return ApiClient.mensajeDeError(respuesta)
+            val cuerpo = respuesta.body()
+            if (cuerpo != null) {
+                aplicarProgreso(cuerpo.materialesEstudiados)
+            } else {
+                aplicarProgreso((_estudiados.value + idMaterial).mapNotNull { it.toIntOrNull() })
+            }
+            return null
+        } catch (e: IOException) {
+            return "No se pudo conectar con el servidor. Intenta nuevamente."
+        } catch (e: Exception) {
+            return "Ocurrió un error al registrar tu avance."
+        }
     }
 
     // --- MENSAJES ---
@@ -216,6 +254,18 @@ class RepositorioViewModel(application: Application) : AndroidViewModel(applicat
             }
             if (!rMensajes.isSuccessful) return ApiClient.mensajeDeError(rMensajes)
 
+            // El progreso solo existe para estudiantes
+            var idsProgreso: List<Int>? = null
+            if (!sesion.esDocente()) {
+                val rProgreso = api.progreso()
+                if (rProgreso.code() == 401) {
+                    cerrarSesion()
+                    return mensajeSesionExpirada
+                }
+                if (!rProgreso.isSuccessful) return ApiClient.mensajeDeError(rProgreso)
+                idsProgreso = rProgreso.body()?.materialesEstudiados
+            }
+
             val asignaturasApi = rAsignaturas.body().orEmpty()
             val materialesApi = rMateriales.body().orEmpty()
             val mensajesApi = rMensajes.body().orEmpty()
@@ -291,6 +341,7 @@ class RepositorioViewModel(application: Application) : AndroidViewModel(applicat
             dao.insertarMateriales(materialesRoom)
             dao.borrarConsultas()
             dao.insertarConsultas(consultasRoom)
+            if (idsProgreso != null) aplicarProgreso(idsProgreso)
             return null
         } catch (e: IOException) {
             return "No se pudo conectar con el servidor. Se muestran los datos guardados."
@@ -345,6 +396,10 @@ class RepositorioViewModel(application: Application) : AndroidViewModel(applicat
                 val respuesta = llamada()
                 val cuerpo = respuesta.body()
                 if (respuesta.isSuccessful && cuerpo != null) {
+                    // Datos de otro usuario del mismo teléfono no deben mezclarse con los nuevos
+                    localStore.saveReadIds(emptySet())
+                    _estudiados.value = emptySet()
+                    dao.borrarConsultas()
                     sesion.guardar(cuerpo)
                     _usuarioActual.value = cuerpo
                 } else {
@@ -362,6 +417,9 @@ class RepositorioViewModel(application: Application) : AndroidViewModel(applicat
 
     fun cerrarSesion() {
         sesion.cerrar()
+        localStore.saveReadIds(emptySet())
+        _estudiados.value = emptySet()
+        viewModelScope.launch { dao.borrarConsultas() }
         _usuarioActual.value = null
         _mensajeError.value = null
     }
