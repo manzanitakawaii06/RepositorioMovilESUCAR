@@ -27,6 +27,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
@@ -46,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import cl.esucar.repositorio.data.MaterialEstudio
 import cl.esucar.repositorio.ui.*
 import cl.esucar.repositorio.data.TipoMaterial
+
 @Composable
 fun MaterialCard(
     material: MaterialEstudio,
@@ -143,10 +145,13 @@ fun MaterialDetailDialog(
     isRead: Boolean,
     isDownloaded: Boolean,
     online: Boolean,
+    descargando: Boolean,
+    esDocente: Boolean,
     allowAsk: Boolean,
     onDismiss: () -> Unit,
     onMarkRead: () -> Unit,
     onDownload: () -> Unit,
+    onOpenPdf: () -> Unit,
     onAsk: () -> Unit
 ) {
     AlertDialog(
@@ -163,11 +168,30 @@ fun MaterialDetailDialog(
                 HorizontalDivider(color = Border)
                 Text(material.contenido, fontSize = 14.sp, lineHeight = 22.sp, color = Ink)
                 HorizontalDivider(color = Border)
-                if (!isDownloaded) {
-                    OutlinedButton(onClick = onDownload, enabled = online, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(11.dp)) {
-                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(17.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Guardar para uso sin conexión")
+                if (material.tieneArchivo) {
+                    if (isDownloaded) {
+                        Button(onClick = onOpenPdf, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(11.dp)) {
+                            Icon(Icons.Default.LibraryBooks, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Abrir PDF (disponible sin conexión)")
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = onDownload,
+                            enabled = online && !descargando,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(11.dp)
+                        ) {
+                            if (descargando) {
+                                CircularProgressIndicator(modifier = Modifier.size(17.dp), strokeWidth = 2.dp, color = Forest)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Descargando...")
+                            } else {
+                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Descargar PDF para uso sin conexión")
+                            }
+                        }
                     }
                 }
                 if (allowAsk) {
@@ -180,13 +204,17 @@ fun MaterialDetailDialog(
             }
         },
         confirmButton = {
-            Button(onClick = onMarkRead, shape = RoundedCornerShape(10.dp)) {
-                Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(17.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(if (isRead) "Marcar revisado" else "Marcar como estudiado")
+            if (esDocente) {
+                TextButton(onClick = onDismiss) { Text("Cerrar") }
+            } else {
+                Button(onClick = onMarkRead, shape = RoundedCornerShape(10.dp)) {
+                    Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isRead) "Ya estudiado" else "Marcar como estudiado")
+                }
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cerrar") } },
+        dismissButton = if (esDocente) null else ({ TextButton(onClick = onDismiss) { Text("Cerrar") } }),
         containerColor = Color.White
     )
 }

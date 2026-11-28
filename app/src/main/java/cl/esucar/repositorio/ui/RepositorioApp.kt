@@ -38,6 +38,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -82,6 +83,7 @@ fun RepositorioApp(
     val materialesDb by viewModel.materiales.collectAsState()
     val consultas by viewModel.consultas.collectAsState()
     val readIds by viewModel.estudiados.collectAsState()
+    val downloadedIds by viewModel.descargados.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
 
@@ -89,9 +91,8 @@ fun RepositorioApp(
 
     var forceOffline by remember { mutableStateOf(store.isForceOffline()) }
     var networkAvailable by remember { mutableStateOf(isInternetAvailable(context)) }
-    var downloadedIds by remember { mutableStateOf(store.downloadedIds()) }
 
-    // Materiales, consultas y progreso vienen del servidor (cacheados en el teléfono)
+    // Materiales, consultas, progreso y archivos vienen del servidor (guardados en el teléfono)
     val materials = materialesDb
 
     var selectedSubjectCode by remember(asignaturasDb) { mutableStateOf(asignaturasDb.firstOrNull()?.codigo ?: "") }
@@ -99,6 +100,8 @@ fun RepositorioApp(
     var showCourseDetail by remember { mutableStateOf(false) }
     var selectedUnitId by remember { mutableStateOf<String?>(null) }
     var selectedMaterial by remember { mutableStateOf<MaterialEstudio?>(null) }
+    var pdfAbierto by remember { mutableStateOf<MaterialEstudio?>(null) }
+    var descargandoId by remember { mutableStateOf<String?>(null) }
     var showMaterialDialog by remember { mutableStateOf(false) }
     var showConsultaDialog by remember { mutableStateOf(false) }
     var queryContextMaterial by remember { mutableStateOf<MaterialEstudio?>(null) }
@@ -123,7 +126,7 @@ fun RepositorioApp(
         }
     }
 
-    // Notificaciones: respuesta nueva (estudiante) o consulta nueva (docente)
+    // Notificaciones: respuesta nueva, consulta nueva o material nuevo
     LaunchedEffect(Unit) {
         viewModel.avisos.collect { (titulo, mensaje) -> postNotification(context, titulo, mensaje) }
     }
@@ -146,12 +149,6 @@ fun RepositorioApp(
 
     val online = networkAvailable && !forceOffline
     val totalRead = materials.count { readIds.contains(it.id) }
-
-    fun updateDownload(material: MaterialEstudio) {
-        saveMaterialToDevice(context, material)
-        downloadedIds = downloadedIds + material.id
-        store.saveDownloadedIds(downloadedIds)
-    }
 
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
@@ -192,6 +189,42 @@ fun RepositorioApp(
         scope.launch {
             val error = viewModel.marcarEstudiado(material.id)
             snackbarHostState.showSnackbar(error ?: "Material marcado como estudiado.")
+        }
+    }
+
+    // Descarga el PDF del servidor al teléfono para verlo sin conexión
+    fun descargar(material: MaterialEstudio) {
+        if (!material.tieneArchivo) {
+            scope.launch { snackbarHostState.showSnackbar("Este material no tiene un archivo para descargar.") }
+            return
+        }
+        if (downloadedIds.contains(material.id)) {
+            scope.launch { snackbarHostState.showSnackbar("Este material ya está guardado en tu dispositivo.") }
+            return
+        }
+        if (descargandoId != null) {
+            scope.launch { snackbarHostState.showSnackbar("Ya hay una descarga en curso.") }
+            return
+        }
+        if (!requireInternet("descargar el material")) return
+        scope.launch {
+            descargandoId = material.id
+            val aviso = launch {
+                snackbarHostState.showSnackbar("Descargando \"${material.titulo}\"...", duration = SnackbarDuration.Indefinite)
+            }
+            val error = viewModel.descargarMaterial(material.id)
+            descargandoId = null
+            aviso.cancel()
+            snackbarHostState.showSnackbar(error ?: "Material guardado para uso sin conexión.")
+        }
+    }
+
+    // Abre el PDF guardado, o el detalle si todavía hay que descargarlo
+    fun abrirMaterial(material: MaterialEstudio) {
+        when {
+            material.tieneArchivo && downloadedIds.contains(material.id) -> pdfAbierto = material
+            online -> selectedMaterial = material
+            else -> scope.launch { snackbarHostState.showSnackbar("Este recurso no está guardado para uso sin conexión.") }
         }
     }
 
@@ -290,16 +323,8 @@ fun RepositorioApp(
                     lastSync = lastSync,
                     online = online,
                     sincronizando = sincronizando,
-                    onOpenMaterial = { material ->
-                        if (online || downloadedIds.contains(material.id)) selectedMaterial = material
-                        else scope.launch { snackbarHostState.showSnackbar("Este recurso no está guardado para uso sin conexión.") }
-                    },
-                    onDownloadMaterial = { material ->
-                        if (requireInternet("guardar el material")) {
-                            updateDownload(material)
-                            scope.launch { snackbarHostState.showSnackbar("Guardado en el dispositivo para estudiar sin conexión.") }
-                        }
-                    },
+                    onOpenMaterial = { material -> abrirMaterial(material) },
+                    onDownloadMaterial = { material -> descargar(material) },
                     onSync = {
                         if (requireInternet("sincronizar materiales")) sincronizarAhora(true)
                     },
@@ -334,16 +359,8 @@ fun RepositorioApp(
                     onBackToSubjects = { showCourseDetail = false; selectedUnitId = null },
                     onUnitClick = { selectedUnitId = it },
                     onBackToUnits = { selectedUnitId = null },
-                    onOpenMaterial = { material ->
-                        if (online || downloadedIds.contains(material.id)) selectedMaterial = material
-                        else scope.launch { snackbarHostState.showSnackbar("Este recurso no está guardado para uso sin conexión.") }
-                    },
-                    onDownload = { material ->
-                        if (requireInternet("guardar el material")) {
-                            updateDownload(material)
-                            scope.launch { snackbarHostState.showSnackbar("Guardado en el dispositivo para estudiar sin conexión.") }
-                        }
-                    },
+                    onOpenMaterial = { material -> abrirMaterial(material) },
+                    onDownload = { material -> descargar(material) },
                     onMarkRead = { material -> marcarEstudiado(material) },
                     onAsk = { material ->
                         queryContextMaterial = material
@@ -400,33 +417,43 @@ fun RepositorioApp(
         }
     }
 
-    if (selectedMaterial != null) {
+    val materialDetalle = selectedMaterial
+    if (materialDetalle != null) {
         MaterialDetailDialog(
-            material = selectedMaterial!!,
-            isRead = readIds.contains(selectedMaterial!!.id),
-            isDownloaded = downloadedIds.contains(selectedMaterial!!.id),
+            material = materialDetalle,
+            isRead = readIds.contains(materialDetalle.id),
+            isDownloaded = downloadedIds.contains(materialDetalle.id),
             online = online,
+            descargando = descargandoId == materialDetalle.id,
+            esDocente = isTeacher,
             allowAsk = !isTeacher,
             onDismiss = { selectedMaterial = null },
             onMarkRead = {
-                val material = selectedMaterial!!
                 selectedMaterial = null
-                marcarEstudiado(material)
+                marcarEstudiado(materialDetalle)
             },
-            onDownload = {
-                if (requireInternet("guardar el material")) {
-                    updateDownload(selectedMaterial!!)
-                    scope.launch { snackbarHostState.showSnackbar("Material guardado para uso sin conexión.") }
-                }
+            onDownload = { descargar(materialDetalle) },
+            onOpenPdf = {
+                selectedMaterial = null
+                pdfAbierto = materialDetalle
             },
             onAsk = {
-                queryContextMaterial = selectedMaterial
+                queryContextMaterial = materialDetalle
                 errorConsulta = null
-                selectedSubjectCode = selectedMaterial!!.codigoAsignatura
+                selectedSubjectCode = materialDetalle.codigoAsignatura
                 showConsultaDialog = true
                 selectedMaterial = null
                 selectedTab = 2
             }
+        )
+    }
+
+    val pdf = pdfAbierto
+    if (pdf != null) {
+        PdfViewerDialog(
+            archivo = viewModel.archivoLocal(pdf.id),
+            titulo = pdf.titulo,
+            onClose = { pdfAbierto = null }
         )
     }
 
@@ -449,7 +476,6 @@ fun RepositorioApp(
                             showMaterialDialog = false
                             lastSync = currentDateTime()
                             store.saveLastSync(lastSync)
-                            postNotification(context, "Nuevo material publicado", titulo)
                             snackbarHostState.showSnackbar("Material publicado correctamente.")
                         } else {
                             errorPublicar = error

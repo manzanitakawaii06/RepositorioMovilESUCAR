@@ -15,7 +15,6 @@ enum class TipoMaterial(val etiqueta: String) {
     }
 }
 
-
 data class UnidadTematica(
     val id: String,
     val titulo: String,
@@ -34,18 +33,19 @@ data class Asignatura(
 data class MaterialEstudio(
     @PrimaryKey val id: String,
     val titulo: String,
-    val tipo: TipoMaterial, // Room guardará automáticamente el Enum como texto
+    val tipo: TipoMaterial,
     val codigoAsignatura: String,
     val idUnidad: String,
     val resumen: String,
     val contenido: String,
     val fechaPublicacion: String = "Material de demostración",
-    val creadoPor: String = "Equipo docente"
+    val creadoPor: String = "Equipo docente",
+    val tieneArchivo: Boolean = false
 )
 
 @Entity(tableName = "consultas")
 data class ConsultaDocente(
-    @PrimaryKey val id: String, // El ID de la consulta será el ID único
+    @PrimaryKey val id: String,
     val emisor: String,
     val receptor: String,
     val codigoAsignatura: String,
@@ -58,9 +58,10 @@ data class ConsultaDocente(
     val respuesta: String? = null,
     val fechaRespuesta: String? = null
 )
+
 @Entity(tableName = "usuarios")
 data class Usuario(
     @PrimaryKey val nombreUsuario: String,
     val contrasena: String,
-    val rol: String // Aquí guardaremos "DOCENTE" o "ESTUDIANTE"
+    val rol: String
 )

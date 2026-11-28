@@ -16,7 +16,7 @@ fun AppNavigation(viewModel: RepositorioViewModel = viewModel()) {
     val mensajeError by viewModel.mensajeError.collectAsState()
     val cargando by viewModel.cargando.collectAsState()
 
-    // Si ya hay una sesión guardada (token), la app abre directo en su pantalla; si no, en el login
+    // Con sesión vigente la app abre directo en su pantalla; sin sesión (o con token vencido), en el login
     val destinoInicial = remember {
         val u = viewModel.usuarioActual.value
         when {
@@ -48,10 +48,11 @@ fun AppNavigation(viewModel: RepositorioViewModel = viewModel()) {
             }
         }
 
+        // Navegación segura: sin sesión, o con un rol que no corresponde, no se puede ver esta pantalla
         composable("estudiante_app") {
-            if (usuarioActual == null) {
-                // Navegación segura: sin sesión no se puede estar en esta pantalla
-                LaunchedEffect(Unit) { navController.navigate("login") { popUpTo(0) } }
+            val u = usuarioActual
+            if (u == null || u.rol == "DOCENTE") {
+                LaunchedEffect(u) { navController.navigate("login") { popUpTo(0) } }
             } else {
                 RepositorioApp(
                     viewModel = viewModel,
@@ -62,8 +63,9 @@ fun AppNavigation(viewModel: RepositorioViewModel = viewModel()) {
         }
 
         composable("docente_app") {
-            if (usuarioActual == null) {
-                LaunchedEffect(Unit) { navController.navigate("login") { popUpTo(0) } }
+            val u = usuarioActual
+            if (u == null || u.rol != "DOCENTE") {
+                LaunchedEffect(u) { navController.navigate("login") { popUpTo(0) } }
             } else {
                 RepositorioApp(
                     viewModel = viewModel,
