@@ -10,57 +10,67 @@ import cl.esucar.repositorio.RepositorioViewModel
 
 @Composable
 fun AppNavigation(viewModel: RepositorioViewModel = viewModel()) {
-    // 1. Creamos el NavController exigido por la pauta
     val navController = rememberNavController()
 
-    // 2. Observamos quién está conectado y si hay errores
     val usuarioActual by viewModel.usuarioActual.collectAsState()
     val mensajeError by viewModel.mensajeError.collectAsState()
+    val cargando by viewModel.cargando.collectAsState()
 
-    // 3. Definimos las rutas
-    NavHost(navController = navController, startDestination = "login") {
+    // Si ya hay una sesión guardada (token), la app abre directo en su pantalla; si no, en el login
+    val destinoInicial = remember {
+        val u = viewModel.usuarioActual.value
+        when {
+            u == null -> "login"
+            u.rol == "DOCENTE" -> "docente_app"
+            else -> "estudiante_app"
+        }
+    }
 
-        // RUTA A: PANTALLA DE LOGIN
+    NavHost(navController = navController, startDestination = destinoInicial) {
+
         composable("login") {
             LoginScreen(
                 onLoginClick = { user, pass -> viewModel.verificarLogin(user, pass) },
-                onRegisterClick = { user, pass, rol -> viewModel.registrarUsuario(user, pass, rol) },
-                errorMessage = mensajeError
+                onRegisterClick = { user, nombre, pass, rol -> viewModel.registrarUsuario(user, nombre, pass, rol) },
+                onModeChange = { viewModel.limpiarError() },
+                errorMessage = mensajeError,
+                cargando = cargando
             )
 
-            // Efecto que "escucha" si el ViewModel logró iniciar sesión
             LaunchedEffect(usuarioActual) {
-                if (usuarioActual != null) {
-                    // Redirecciona según corresponda al tipo de usuario
-                    if (usuarioActual!!.rol == "DOCENTE") {
-                        navController.navigate("docente_app") {
-                            popUpTo("login") { inclusive = true } // Evita volver al login con el botón 'Atrás'
-                        }
-                    } else {
-                        navController.navigate("estudiante_app") {
-                            popUpTo("login") { inclusive = true }
-                        }
+                val u = usuarioActual
+                if (u != null) {
+                    val destino = if (u.rol == "DOCENTE") "docente_app" else "estudiante_app"
+                    navController.navigate(destino) {
+                        popUpTo("login") { inclusive = true }
                     }
                 }
             }
         }
 
-        // RUTA B: APP MODO ESTUDIANTE
         composable("estudiante_app") {
-            // Llamamos a tu contenedor principal, forzando el rol estudiante
-            RepositorioApp(viewModel = viewModel, rolDocente = false, onLogout = {
-                viewModel.cerrarSesion()
-                navController.navigate("login") { popUpTo(0) }
-            })
+            if (usuarioActual == null) {
+                // Navegación segura: sin sesión no se puede estar en esta pantalla
+                LaunchedEffect(Unit) { navController.navigate("login") { popUpTo(0) } }
+            } else {
+                RepositorioApp(
+                    viewModel = viewModel,
+                    rolDocente = false,
+                    onLogout = { viewModel.cerrarSesion() }
+                )
+            }
         }
 
-        // RUTA C: APP MODO DOCENTE
         composable("docente_app") {
-            // Llamamos a tu contenedor principal, forzando el rol docente
-            RepositorioApp(viewModel = viewModel, rolDocente = true, onLogout = {
-                viewModel.cerrarSesion()
-                navController.navigate("login") { popUpTo(0) }
-            })
+            if (usuarioActual == null) {
+                LaunchedEffect(Unit) { navController.navigate("login") { popUpTo(0) } }
+            } else {
+                RepositorioApp(
+                    viewModel = viewModel,
+                    rolDocente = true,
+                    onLogout = { viewModel.cerrarSesion() }
+                )
+            }
         }
     }
 }

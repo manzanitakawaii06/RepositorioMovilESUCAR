@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,7 +32,6 @@ import androidx.compose.material.icons.filled.LibraryBooks
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.School
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,6 +64,7 @@ import cl.esucar.repositorio.RepositorioViewModel
 import cl.esucar.repositorio.data.ConsultaDocente
 import cl.esucar.repositorio.data.LocalStore
 import cl.esucar.repositorio.data.MaterialEstudio
+import cl.esucar.repositorio.network.ApiClient
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -73,18 +72,18 @@ import java.io.File
 @Composable
 fun RepositorioApp(
     viewModel: RepositorioViewModel = viewModel(),
-    rolDocente: Boolean, // NUEVO: Recibe el rol desde la base de datos
-    onLogout: () -> Unit // NUEVO: Acción para cerrar sesión
+    rolDocente: Boolean,
+    onLogout: () -> Unit
 ) {
     val context = LocalContext.current
     val store = remember { LocalStore(context) }
+    val sesion = remember { ApiClient.sesion(context) }
 
     val asignaturasDb by viewModel.asignaturas.collectAsState()
     val materialesDb by viewModel.materiales.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
 
-    // NUEVO: El rol ya no es un botón manual, se define por el usuario logueado
     val isTeacher = rolDocente
 
     var forceOffline by remember { mutableStateOf(store.isForceOffline()) }
@@ -143,7 +142,6 @@ fun RepositorioApp(
 
     val online = networkAvailable && !forceOffline
     val totalRead = materials.count { readIds.contains(it.id) }
-    val progress = if (materials.isEmpty()) 0f else totalRead.toFloat() / materials.size.toFloat()
 
     fun updateRead(materialId: String) {
         readIds = readIds + materialId
@@ -331,36 +329,22 @@ fun RepositorioApp(
                         }
                     }
                 )
-                else -> {
-                    Column(Modifier.fillMaxSize()) {
-                        // NUEVO: Botón de cerrar sesión en la parte superior del perfil
-                        Button(
-                            onClick = onLogout,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 8.dp)
-                        ) {
-                            Text("Cerrar Sesión")
-                        }
-
-                        Box(Modifier.weight(1f)) {
-                            PerfilScreen(
-                                isTeacher = isTeacher,
-                                onTeacherChange = { /* El rol ahora está bloqueado por el login */ },
-                                forceOffline = forceOffline,
-                                onForceOfflineChange = {
-                                    forceOffline = it
-                                    store.saveForceOffline(it)
-                                },
-                                downloadedCount = downloadedIds.size,
-                                reviewedCount = totalRead,
-                                totalCount = materials.size,
-                                lastSync = lastSync,
-                                online = online
-                            )
-                        }
-                    }
-                }
+                else -> PerfilScreen(
+                    isTeacher = isTeacher,
+                    nombreCompleto = sesion.nombreCompleto(),
+                    nombreUsuario = sesion.nombreUsuario(),
+                    forceOffline = forceOffline,
+                    onForceOfflineChange = {
+                        forceOffline = it
+                        store.saveForceOffline(it)
+                    },
+                    downloadedCount = downloadedIds.size,
+                    reviewedCount = totalRead,
+                    totalCount = materials.size,
+                    lastSync = lastSync,
+                    online = online,
+                    onLogout = onLogout
+                )
             }
         }
     }
@@ -394,7 +378,6 @@ fun RepositorioApp(
         )
     }
 
-    // AQUI ESTÁ EL PRIMER CAMBIO (Nuevo Material)
     if (showMaterialDialog) {
         NuevoMaterialDialog(
             subjects = asignaturasDb,
@@ -413,7 +396,6 @@ fun RepositorioApp(
         )
     }
 
-    // AQUI ESTÁ EL SEGUNDO CAMBIO (Nueva Consulta)
     if (showConsultaDialog) {
         NuevaConsultaDialog(
             subjects = asignaturasDb,

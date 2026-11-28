@@ -27,6 +27,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,18 +43,20 @@ import cl.esucar.repositorio.ui.*
 @Composable
 fun PerfilScreen(
     isTeacher: Boolean,
-    onTeacherChange: (Boolean) -> Unit,
+    nombreCompleto: String,
+    nombreUsuario: String,
     forceOffline: Boolean,
     onForceOfflineChange: (Boolean) -> Unit,
     downloadedCount: Int,
     reviewedCount: Int,
     totalCount: Int,
     lastSync: String,
-    online: Boolean
+    online: Boolean,
+    onLogout: () -> Unit
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(15.dp)) {
         Text("Perfil y configuración", fontSize = 25.sp, fontWeight = FontWeight.Bold, color = Ink)
-        Text("Cambia el perfil para probar los dos flujos del MVP.", color = Muted, fontSize = 13.sp)
+        Text("Datos de tu cuenta y estado de la conexión.", color = Muted, fontSize = 13.sp)
         Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Color.White), border = BorderStroke(1.dp, Border)) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -62,18 +65,16 @@ fun PerfilScreen(
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(if (isTeacher) "Docente de asignatura" else "María · Estudiante ESUCAR", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Ink)
-                        Text("Perfil local de demostración", fontSize = 12.sp, color = Muted)
+                        Text(nombreCompleto.ifBlank { "Usuario" }, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Ink)
+                        Text("@$nombreUsuario · ${if (isTeacher) "Docente" else "Estudiante"}", fontSize = 12.sp, color = Muted)
                     }
                 }
                 HorizontalDivider(color = Border)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("Modo docente", fontWeight = FontWeight.SemiBold, color = Ink, fontSize = 14.sp)
-                        Text("Activa publicación de materiales y respuestas.", color = Muted, fontSize = 11.sp)
-                    }
-                    Switch(checked = isTeacher, onCheckedChange = onTeacherChange)
-                }
+                Text(
+                    if (isTeacher) "Puedes publicar materiales y responder las consultas de tus estudiantes."
+                    else "Puedes revisar materiales, marcar tu avance y enviar consultas a tus docentes.",
+                    color = Muted, fontSize = 12.sp, lineHeight = 17.sp
+                )
             }
         }
         Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Color.White), border = BorderStroke(1.dp, Border)) {
@@ -114,6 +115,9 @@ fun PerfilScreen(
                     Text("El prototipo dispara avisos locales cuando se publica un material o se registra una respuesta. No usa un servidor push institucional.", color = ForestDark, fontSize = 12.sp, lineHeight = 18.sp)
                 }
             }
+        }
+        OutlinedButton(onClick = onLogout, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+            Text("Cerrar sesión")
         }
         Text("MVP académico · Datos de ejemplo no oficiales · ESUCAR", color = Muted, fontSize = 11.sp)
         Spacer(Modifier.height(8.dp))
